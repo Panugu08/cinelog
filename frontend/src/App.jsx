@@ -1,15 +1,28 @@
+import { BrowserRouter, Routes, Route } from "react-router-dom"
 import Sidebar from "./components/Sidebar"
 import Dashboard from "./pages/Dashboard"
+import Discover from "./pages/Discover"
+import Journal from "./pages/Journal"
+import TasteProfile from "./pages/TasteProfile"
+import MovieDetails from "./pages/MovieDetails"
 
 function App() {
   return (
-    <div className="min-h-screen bg-gray-900 text-gray-50 flex">
-      <Sidebar />
+    <BrowserRouter>
+      <div className="min-h-screen bg-gray-900 text-gray-50 flex">
+        <Sidebar />
 
-      <main className="flex-1 p-8">
-        <Dashboard />
-      </main>
-    </div>
+        <main className="flex-1 p-8">
+          <Routes>
+            <Route path="/" element={<Dashboard />} />
+            <Route path="/discover" element={<Discover />} />
+            <Route path="/journal" element={<Journal />} />
+            <Route path="/taste-profile" element={<TasteProfile />} />
+            <Route path="/movie/:tmdbId" element={<MovieDetails />} />
+          </Routes>
+        </main>
+      </div>
+    </BrowserRouter>
   )
 }
 

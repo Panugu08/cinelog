@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react"
+import { API_URL } from "../api"
 
 function Dashboard() {
   const [query, setQuery] = useState("")
@@ -11,7 +12,7 @@ function Dashboard() {
   useEffect(() => {
     async function fetchMovies() {
       try {
-        const response = await fetch("http://127.0.0.1:8000/movies")
+        const response = await fetch(`${API_URL}/movies`)
         const data = await response.json()
 
         setSavedMovies(data)
@@ -25,7 +26,7 @@ function Dashboard() {
 
   async function saveMovie(movie) {
     try {
-      const response = await fetch("http://127.0.0.1:8000/movies", {
+      const response = await fetch(`${API_URL}/movies`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json"
@@ -74,7 +75,7 @@ function Dashboard() {
 
     try {
       const response = await fetch(
-        `http://127.0.0.1:8000/search?query=${encodeURIComponent(query)}`
+        `${API_URL}/search?query=${encodeURIComponent(query)}`
       )
 
       if (!response.ok) {
