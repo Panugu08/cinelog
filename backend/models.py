@@ -26,6 +26,8 @@ class Movie(Base):
     overview = Column(Text, nullable=True)
     genres = Column(String, nullable=True)
     runtime = Column(Integer, nullable=True)
+    director = Column(String, nullable=True)
+    cast_members = Column(String, nullable=True)
 
     in_watchlist = Column(Boolean, default=False, nullable=False)
     is_favorite = Column(Boolean, default=False, nullable=False)

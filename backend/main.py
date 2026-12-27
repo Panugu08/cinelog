@@ -1,3 +1,7 @@
+import asyncio
+from google import genai
+from google.genai import types
+
 from datetime import date
 from fastapi import FastAPI, HTTPException, Depends, status
 import httpx
@@ -14,6 +18,15 @@ models.Base.metadata.create_all(bind=engine)
 load_dotenv()
 
 TMDB_ACCESS_TOKEN = os.getenv("TMDB_ACCESS_TOKEN")
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+
+# Memory cache so Discover loads instantly without re-calling Gemini every click
+_recommendations_cache = {
+    "signature": None,
+    "data": None,
+}
 
 app = FastAPI(title="CineLog API")
 app.add_middleware(
@@ -94,6 +107,100 @@ async def search_movies(query: str):
         })
 
     return movies
+
+@app.get("/tmdb/movie/{tmdb_id}")
+async def get_tmdb_movie_details(tmdb_id: int, db: Session = Depends(get_db)):
+    url = f"https://api.themoviedb.org/3/movie/{tmdb_id}"
+    headers = {
+        "Authorization": f"Bearer {TMDB_ACCESS_TOKEN}",
+        "accept": "application/json",
+    }
+    params = {"append_to_response": "credits"}
+
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.get(url, headers=headers, params=params)
+
+        if response.status_code == 404:
+            raise HTTPException(status_code=404, detail="Movie not found on TMDB")
+
+        response.raise_for_status()
+    except httpx.HTTPStatusError:
+        raise HTTPException(status_code=502, detail="TMDB returned an error")
+    except httpx.RequestError:
+        raise HTTPException(status_code=503, detail="Could not connect to TMDB")
+
+    data = response.json()
+    credits = data.get("credits", {})
+
+    # Find the director inside TMDB's crew list
+    directors = [
+        person["name"]
+        for person in credits.get("crew", [])
+        if person.get("job") == "Director"
+    ]
+    # Grab the top 5 billed actors
+    top_cast = [actor["name"] for actor in credits.get("cast", [])[:5]]
+    genres = [g["name"] for g in data.get("genres", [])]
+    release_date = data.get("release_date") or ""
+
+    # Check if this movie is already in our PostgreSQL database
+    saved_movie = db.query(models.Movie).filter(
+        models.Movie.tmdb_id == tmdb_id
+    ).first()
+
+    return {
+        "tmdb_id": data["id"],
+        "title": data["title"],
+        "release_date": release_date or None,
+        "release_year": int(release_date[:4]) if len(release_date) >= 4 else None,
+        "overview": data.get("overview"),
+        "poster_path": data.get("poster_path"),
+        "backdrop_path": data.get("backdrop_path"),
+        "runtime": data.get("runtime"),
+        "vote_average": data.get("vote_average"),
+        "genres": ", ".join(genres) if genres else None,
+        "director": ", ".join(directors) if directors else None,
+        "cast_members": ", ".join(top_cast) if top_cast else None,
+        "saved_movie": (
+            schemas.MovieResponse.model_validate(saved_movie)
+            if saved_movie
+            else None
+        ),
+    }
+
+
+@app.get("/tmdb/trending")
+async def get_trending_movies():
+    url = "https://api.themoviedb.org/3/trending/movie/week"
+    headers = {
+        "Authorization": f"Bearer {TMDB_ACCESS_TOKEN}",
+        "accept": "application/json",
+    }
+
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.get(url, headers=headers)
+
+        response.raise_for_status()
+    except httpx.HTTPStatusError:
+        raise HTTPException(status_code=502, detail="TMDB returned an error")
+    except httpx.RequestError:
+        raise HTTPException(status_code=503, detail="Could not connect to TMDB")
+
+    data = response.json()
+
+    return [
+        {
+            "id": movie["id"],
+            "title": movie["title"],
+            "overview": movie.get("overview"),
+            "release_date": movie.get("release_date"),
+            "poster_path": movie.get("poster_path"),
+            "vote_average": movie.get("vote_average"),
+        }
+        for movie in data.get("results", [])[:12]
+    ]
 
 @app.get("/db-test")
 def db_test(db: Session = Depends(get_db)):
@@ -274,3 +381,165 @@ def delete_journal_entry(entry_id: int, db: Session = Depends(get_db)):
     db.commit()
 
     return {"message": "Journal entry deleted successfully!"}
+
+
+# --- Gemini AI + TMDB Recommendation Engine ---
+
+async def _lookup_tmdb_pick(
+    client: httpx.AsyncClient,
+    pick: schemas.GeminiMoviePick,
+    excluded_tmdb_ids: set[int],
+):
+    """Finds the real TMDB movie record for a single Gemini recommendation."""
+    url = "https://api.themoviedb.org/3/search/movie"
+    headers = {
+        "Authorization": f"Bearer {TMDB_ACCESS_TOKEN}",
+        "accept": "application/json",
+    }
+
+    # Try matching title + exact year first; fall back to title-only if release year differs slightly
+    for params in (
+        {"query": pick.title, "primary_release_year": pick.release_year},
+        {"query": pick.title},
+    ):
+        response = await client.get(url, headers=headers, params=params)
+        if response.status_code != 200:
+            continue
+
+        results = response.json().get("results", [])
+        for movie in results:
+            if movie["id"] not in excluded_tmdb_ids:
+                return {
+                    "id": movie["id"],
+                    "title": movie["title"],
+                    "overview": movie.get("overview"),
+                    "release_date": movie.get("release_date"),
+                    "poster_path": movie.get("poster_path"),
+                    "vote_average": movie.get("vote_average"),
+                    "reason": pick.reason,
+                }
+
+    return None
+
+
+@app.get("/recommendations")
+async def get_recommendations(
+    refresh: bool = False,
+    db: Session = Depends(get_db),
+):
+    if not GEMINI_API_KEY:
+        raise HTTPException(
+            status_code=500,
+            detail="GEMINI_API_KEY is not configured in backend/.env",
+        )
+
+    entries = (
+        db.query(models.JournalEntry)
+        .order_by(models.JournalEntry.watched_date.desc())
+        .all()
+    )
+    all_movies = db.query(models.Movie).all()
+    favorite_movies = [m for m in all_movies if m.is_favorite]
+
+    # If brand-new user has no journal entries and no favorites yet, skip calling Gemini
+    if not entries and not favorite_movies:
+        return {
+            "taste_summary": "Log a review or favorite a few movies to unlock personalized AI recommendations!",
+            "recommendations": [],
+        }
+
+    # Build a fingerprint of the user's current taste so we know if anything changed
+    signature = (
+        tuple(
+            (e.id, e.rating, e.review, e.is_rewatch, e.movie.is_favorite)
+            for e in entries
+        ),
+        tuple((m.id, m.tmdb_id, m.is_favorite, m.in_watchlist) for m in all_movies),
+    )
+
+    if not refresh and _recommendations_cache["signature"] == signature:
+        return _recommendations_cache["data"]
+
+    # Format the user's journal & movie characteristics for Gemini to analyze
+    log_lines = []
+    for e in entries:
+        m = e.movie
+        log_lines.append(
+            f"- {m.title} ({m.release_year or 'Unknown'}) | "
+            f"Genres: {m.genres or 'Unknown'} | "
+            f"Director: {m.director or 'Unknown'} | "
+            f"Cast: {m.cast_members or 'Unknown'} | "
+            f"Runtime: {m.runtime or 'Unknown'}m | "
+            f"User Rating: {e.rating if e.rating is not None else 'Unrated'}/5.0 | "
+            f"Favorite: {m.is_favorite} | Rewatch: {e.is_rewatch} | "
+            f"User Review: {e.review or 'No written review'}"
+        )
+
+    already_saved_titles = [f"{m.title} ({m.release_year})" for m in all_movies]
+    excluded_tmdb_ids = {m.tmdb_id for m in all_movies}
+
+    prompt = f"""You are CineLog's film recommendation engine.
+Analyze the user's movie journal below—paying close attention to star ratings (out of 5.0),
+written review nuances, favorite flags, rewatches, genres, directors, actors, eras, and runtimes.
+Treat ratings <= 2.0 or negative reviews as traits to AVOID.
+
+User's Journal Entries:
+{chr(10).join(log_lines) if log_lines else "No journal reviews yet."}
+
+User's Favorite Movies:
+{", ".join(m.title for m in favorite_movies) if favorite_movies else "None marked yet."}
+
+Movies ALREADY in the user's collection/watchlist (DO NOT recommend any of these):
+{", ".join(already_saved_titles)}
+
+Recommend 8 distinct, real films tailored to this user's learned preferences."""
+
+    try:
+        gemini_client = genai.Client(api_key=GEMINI_API_KEY)
+        ai_response = await gemini_client.aio.models.generate_content(
+            model=GEMINI_MODEL,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=schemas.GeminiRecommendationResult,
+                temperature=0.7,
+            ),
+        )
+        parsed = schemas.GeminiRecommendationResult.model_validate_json(
+            ai_response.text
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Gemini recommendation error: {exc}",
+        )
+
+    # Verify all 8 picks on TMDB in parallel so we get real posters & tmdb_ids
+    try:
+        async with httpx.AsyncClient() as http_client:
+            verified = await asyncio.gather(
+                *[
+                    _lookup_tmdb_pick(http_client, pick, excluded_tmdb_ids)
+                    for pick in parsed.picks
+                ]
+            )
+    except httpx.RequestError:
+        raise HTTPException(status_code=503, detail="Could not connect to TMDB")
+
+    # Deduplicate in case two picks resolved to the same TMDB ID
+    seen_ids = set()
+    recommendations = []
+    for item in verified:
+        if item and item["id"] not in seen_ids:
+            seen_ids.add(item["id"])
+            recommendations.append(item)
+
+    result = {
+        "taste_summary": parsed.taste_summary,
+        "recommendations": recommendations,
+    }
+
+    _recommendations_cache["signature"] = signature
+    _recommendations_cache["data"] = result
+
+    return result

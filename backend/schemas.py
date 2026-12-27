@@ -13,8 +13,11 @@ class MovieCreate(BaseModel):
     overview: str | None = None
     genres: str | None = None
     runtime: int | None = None
+    director: str | None = None
+    cast_members: str | None = None
     in_watchlist: bool = False
     is_favorite: bool = False
+    
 
 
 class MovieUpdate(BaseModel):
@@ -26,6 +29,8 @@ class MovieUpdate(BaseModel):
     overview: str | None = None
     genres: str | None = None
     runtime: int | None = None
+    director: str | None = None
+    cast_members: str | None = None
 
 
 # --- Forms for Incoming Journal (Diary) Requests ---
@@ -85,6 +90,25 @@ class MovieResponse(BaseModel):
     overview: str | None = None
     genres: str | None = None
     runtime: int | None = None
+    director: str | None = None
+    cast_members: str | None = None
     in_watchlist: bool
     is_favorite: bool
     journal_entries: list[JournalEntryBrief] = []
+    
+    
+# --- Shapes for Gemini AI Recommendations ---
+class GeminiMoviePick(BaseModel):
+    title: str = Field(description="Exact official movie title")
+    release_year: int = Field(description="4-digit theatrical release year")
+    reason: str = Field(
+        description="1-sentence personalized explanation connecting this pick to the user's journal reviews, ratings, genres, or favorite directors/actors"
+    )
+
+class GeminiRecommendationResult(BaseModel):
+    taste_summary: str = Field(
+        description="2-sentence summary of the movie characteristics, moods, genres, and filmmakers this user loves (and dislikes) based on their journal"
+    )
+    picks: list[GeminiMoviePick] = Field(
+        description="List of 8 recommended movies the user has not watched yet"
+    )
