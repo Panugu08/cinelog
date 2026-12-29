@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom"
-import { Film, Star, BookmarkCheck, Eye, Heart, Plus } from "lucide-react"
+import { Film, Star, BookmarkCheck, Eye, Heart, Plus, Sparkles } from "lucide-react"
 import { getPosterUrl } from "../api"
 
 function MovieCard({ movie, savedMovie, onAddToWatchlist }) {
@@ -75,12 +75,22 @@ function MovieCard({ movie, savedMovie, onAddToWatchlist }) {
           )}
         </div>
 
-        {/* Title & Release Year */}
+        {/* Title, Release Year & Optional AI Reason */}
         <div className="p-4">
           <h3 className="font-semibold text-gray-100 group-hover:text-yellow-500 transition-colors line-clamp-1">
             {movie.title}
           </h3>
           <p className="text-gray-400 text-sm mt-1">{releaseYear}</p>
+
+          {movie.reason && (
+            <p className="mt-2.5 text-xs text-gray-300 bg-gray-900/60 border border-gray-700/50 rounded-lg p-2.5 leading-relaxed">
+              <Sparkles
+                size={12}
+                className="inline text-yellow-400 mr-1 -mt-0.5"
+              />
+              {movie.reason}
+            </p>
+          )}
         </div>
       </Link>
 

@@ -441,10 +441,21 @@ async def get_recommendations(
     all_movies = db.query(models.Movie).all()
     favorite_movies = [m for m in all_movies if m.is_favorite]
 
-    # If brand-new user has no journal entries and no favorites yet, skip calling Gemini
-    if not entries and not favorite_movies:
+    # Require at least 5 DIFFERENT watched movies in the journal before calling Gemini
+    MIN_WATCHED_MOVIES = 5
+    watched_movie_count = len({e.movie_id for e in entries})
+
+    if watched_movie_count < MIN_WATCHED_MOVIES:
+        remaining = MIN_WATCHED_MOVIES - watched_movie_count
+        movie_word = "movie" if remaining == 1 else "movies"
         return {
-            "taste_summary": "Log a review or favorite a few movies to unlock personalized AI recommendations!",
+            "unlocked": False,
+            "watched_movie_count": watched_movie_count,
+            "required_movie_count": MIN_WATCHED_MOVIES,
+            "taste_summary": (
+                f"Watch and log {remaining} more different {movie_word} in your journal "
+                f"({watched_movie_count}/{MIN_WATCHED_MOVIES} logged) to unlock personalized AI recommendations!"
+            ),
             "recommendations": [],
         }
 
@@ -470,7 +481,7 @@ async def get_recommendations(
             f"Director: {m.director or 'Unknown'} | "
             f"Cast: {m.cast_members or 'Unknown'} | "
             f"Runtime: {m.runtime or 'Unknown'}m | "
-            f"User Rating: {e.rating if e.rating is not None else 'Unrated'}/5.0 | "
+            f"User Rating: {e.rating if e.rating is not None else 'Unrated'}/10.0 | "
             f"Favorite: {m.is_favorite} | Rewatch: {e.is_rewatch} | "
             f"User Review: {e.review or 'No written review'}"
         )
@@ -479,9 +490,9 @@ async def get_recommendations(
     excluded_tmdb_ids = {m.tmdb_id for m in all_movies}
 
     prompt = f"""You are CineLog's film recommendation engine.
-Analyze the user's movie journal below—paying close attention to star ratings (out of 5.0),
+Analyze the user's movie journal below—paying close attention to star ratings (out of 10.0),
 written review nuances, favorite flags, rewatches, genres, directors, actors, eras, and runtimes.
-Treat ratings <= 2.0 or negative reviews as traits to AVOID.
+Treat ratings <= 4.0 or negative reviews as traits to AVOID.
 
 User's Journal Entries:
 {chr(10).join(log_lines) if log_lines else "No journal reviews yet."}
@@ -535,6 +546,9 @@ Recommend 8 distinct, real films tailored to this user's learned preferences."""
             recommendations.append(item)
 
     result = {
+        "unlocked": True,
+        "watched_movie_count": watched_movie_count,
+        "required_movie_count": MIN_WATCHED_MOVIES,
         "taste_summary": parsed.taste_summary,
         "recommendations": recommendations,
     }

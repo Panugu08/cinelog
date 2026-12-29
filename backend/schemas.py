@@ -36,14 +36,14 @@ class MovieUpdate(BaseModel):
 # --- Forms for Incoming Journal (Diary) Requests ---
 
 class JournalCreate(BaseModel):
-    rating: float | None = Field(default=None, ge=0.5, le=5.0)
+    rating: float | None = Field(default=None, ge=0.0, le=10.0)
     review: str | None = None
     watched_date: date | None = None
     is_rewatch: bool = False
 
 
 class JournalUpdate(BaseModel):
-    rating: float | None = Field(default=None, ge=0.5, le=5.0)
+    rating: float | None = Field(default=None, ge=0.0, le=10.0)
     review: str | None = None
     watched_date: date | None = None
     is_rewatch: bool | None = None
