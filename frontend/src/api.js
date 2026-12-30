@@ -7,3 +7,8 @@ export function getPosterUrl(posterPath, size = "w500") {
   if (!posterPath) return null
   return `${TMDB_IMAGE_BASE}/${size}${posterPath}`
 }
+
+export function getBackdropUrl(backdropPath, size = "w1280") {
+  if (!backdropPath) return null
+  return `${TMDB_IMAGE_BASE}/${size}${backdropPath}`
+}

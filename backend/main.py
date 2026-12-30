@@ -407,17 +407,22 @@ async def _lookup_tmdb_pick(
             continue
 
         results = response.json().get("results", [])
-        for movie in results:
-            if movie["id"] not in excluded_tmdb_ids:
-                return {
-                    "id": movie["id"],
-                    "title": movie["title"],
-                    "overview": movie.get("overview"),
-                    "release_date": movie.get("release_date"),
-                    "poster_path": movie.get("poster_path"),
-                    "vote_average": movie.get("vote_average"),
-                    "reason": pick.reason,
-                }
+        if not results:
+            continue
+
+        top_match = results[0]
+        if top_match["id"] in excluded_tmdb_ids:
+            return None
+
+        return {
+            "id": top_match["id"],
+            "title": top_match["title"],
+            "overview": top_match.get("overview"),
+            "release_date": top_match.get("release_date"),
+            "poster_path": top_match.get("poster_path"),
+            "vote_average": top_match.get("vote_average"),
+            "reason": pick.reason,
+        }
 
     return None
 
