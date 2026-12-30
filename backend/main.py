@@ -377,10 +377,27 @@ def delete_journal_entry(entry_id: int, db: Session = Depends(get_db)):
     if entry is None:
         raise HTTPException(status_code=404, detail="Journal entry not found")
 
+    movie = entry.movie
     db.delete(entry)
+    db.flush()
+
+    # If this movie now has 0 watches and isn't Favorited or Watchlisted, remove the empty shell!
+    remaining_watches = (
+        db.query(models.JournalEntry)
+        .filter(models.JournalEntry.movie_id == movie.id)
+        .count()
+    )
+    movie_deleted = False
+    if remaining_watches == 0 and not movie.is_favorite and not movie.in_watchlist:
+        db.delete(movie)
+        movie_deleted = True
+
     db.commit()
 
-    return {"message": "Journal entry deleted successfully!"}
+    return {
+        "message": "Journal entry deleted successfully!",
+        "movie_deleted": movie_deleted,
+    }
 
 
 # --- Gemini AI + TMDB Recommendation Engine ---

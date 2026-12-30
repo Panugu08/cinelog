@@ -11,8 +11,14 @@ import {
   Users,
   Clapperboard,
   Eye,
+  Calendar,
+  RotateCcw,
+  BookOpen,
+  Pencil,
+  Trash2,
 } from "lucide-react"
 import { API_URL, getPosterUrl, getBackdropUrl } from "../api"
+import RatingInput from "../components/RatingInput"
 
 function formatRuntime(minutes) {
   if (!minutes || minutes <= 0) return null
@@ -20,6 +26,24 @@ function formatRuntime(minutes) {
   const mins = minutes % 60
   if (hours === 0) return `${mins}m`
   return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`
+}
+
+function getLocalToday() {
+  const now = new Date()
+  const year = now.getFullYear()
+  const month = String(now.getMonth() + 1).padStart(2, "0")
+  const day = String(now.getDate()).padStart(2, "0")
+  return `${year}-${month}-${day}`
+}
+
+function formatWatchedDate(dateString) {
+  if (!dateString) return ""
+  const [year, month, day] = dateString.split("-").map(Number)
+  return new Date(year, month - 1, day).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  })
 }
 
 function MovieDetails() {
@@ -32,6 +56,21 @@ function MovieDetails() {
   const [error, setError] = useState("")
   const [actionLoading, setActionLoading] = useState(false)
   const [toastMessage, setToastMessage] = useState("")
+
+  // Watch Log Form state
+  const [rating, setRating] = useState("")
+  const [watchedDate, setWatchedDate] = useState(getLocalToday)
+  const [isRewatch, setIsRewatch] = useState(false)
+  const [review, setReview] = useState("")
+  const [submittingEntry, setSubmittingEntry] = useState(false)
+
+  // Inline Edit state for existing journal entries
+  const [editingEntryId, setEditingEntryId] = useState(null)
+  const [editRating, setEditRating] = useState("")
+  const [editWatchedDate, setEditWatchedDate] = useState("")
+  const [editIsRewatch, setEditIsRewatch] = useState(false)
+  const [editReview, setEditReview] = useState("")
+  const [savingEdit, setSavingEdit] = useState(false)
 
   const loading = loadedId !== tmdbId
 
@@ -110,7 +149,24 @@ function MovieDetails() {
         setSavedMovie(data.movie)
         return data.movie
       } else {
-        const response = await fetch(`${API_URL}/movies/${savedMovie.id}`, {
+          const isFlagToggle = Object.keys(flagUpdates).length > 0
+          const nextIsFavorite = flagUpdates.is_favorite ?? savedMovie.is_favorite
+          const nextInWatchlist =
+            flagUpdates.in_watchlist ?? savedMovie.in_watchlist
+          const hasEntries = (savedMovie.journal_entries?.length || 0) > 0
+
+          if (isFlagToggle && !nextIsFavorite && !nextInWatchlist && !hasEntries) {
+            const response = await fetch(`${API_URL}/movies/${savedMovie.id}`, {
+              method: "DELETE",
+            })
+            if (!response.ok) {
+              throw new Error("Could not remove movie.")
+            }
+            setSavedMovie(null)
+            return null
+          }
+
+          const response = await fetch(`${API_URL}/movies/${savedMovie.id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -166,12 +222,170 @@ function MovieDetails() {
     }
   }
 
-  if (loading) {
-    return (
-      <div className="py-12 text-gray-400">
-        Loading movie details...
-      </div>
+  async function handleLogWatch(event) {
+    event.preventDefault()
+
+    const numericRating = rating === "" ? null : Number(rating)
+    if (
+      numericRating !== null &&
+      (Number.isNaN(numericRating) || numericRating < 0 || numericRating > 10)
+    ) {
+      showToast("Rating must be between 0 and 10.")
+      return
+    }
+
+    setSubmittingEntry(true)
+    try {
+      // Ensure movie exists in PostgreSQL with full genres/director/cast/runtime
+      let dbMovie = savedMovie
+      if (
+        !dbMovie ||
+        !dbMovie.genres ||
+        !dbMovie.director ||
+        !dbMovie.runtime
+      ) {
+        dbMovie = await saveOrUpdateMovie({})
+      }
+
+      const response = await fetch(
+        `${API_URL}/movies/${dbMovie.id}/journal`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            rating: numericRating,
+            review: review.trim() || null,
+            watched_date: watchedDate || getLocalToday(),
+            is_rewatch: isRewatch,
+          }),
+        }
+      )
+
+      const data = await response.json()
+      if (!response.ok) {
+        throw new Error(data.detail || "Could not save journal entry.")
+      }
+
+      // Backend automatically removes watched movies from watchlist
+      setSavedMovie((current) => {
+        const base = current || dbMovie
+        return {
+          ...base,
+          in_watchlist: false,
+          journal_entries: [data, ...(base.journal_entries || [])],
+        }
+      })
+
+      setRating("")
+      setReview("")
+      setWatchedDate(getLocalToday())
+      setIsRewatch(false)
+      showToast(`Logged "${movie.title}" in your journal!`)
+    } catch (err) {
+      showToast(err.message)
+    } finally {
+      setSubmittingEntry(false)
+    }
+  }
+
+  function startEditingEntry(entry) {
+    setEditingEntryId(entry.id)
+    setEditRating(
+      entry.rating !== null && entry.rating !== undefined
+        ? String(entry.rating)
+        : ""
     )
+    setEditWatchedDate(entry.watched_date || getLocalToday())
+    setEditIsRewatch(Boolean(entry.is_rewatch))
+    setEditReview(entry.review || "")
+  }
+
+  function cancelEditingEntry() {
+    setEditingEntryId(null)
+  }
+
+  async function handleUpdateEntry(event, entryId) {
+    event.preventDefault()
+
+    const numericRating = editRating === "" ? null : Number(editRating)
+    if (
+      numericRating !== null &&
+      (Number.isNaN(numericRating) || numericRating < 0 || numericRating > 10)
+    ) {
+      showToast("Rating must be between 0 and 10.")
+      return
+    }
+
+    setSavingEdit(true)
+    try {
+      const response = await fetch(`${API_URL}/journal/${entryId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          rating: numericRating,
+          review: editReview.trim() || null,
+          watched_date: editWatchedDate || getLocalToday(),
+          is_rewatch: editIsRewatch,
+        }),
+      })
+
+      const updatedEntry = await response.json()
+      if (!response.ok) {
+        throw new Error(updatedEntry.detail || "Could not update journal entry.")
+      }
+
+      setSavedMovie((current) => {
+        if (!current) return current
+        return {
+          ...current,
+          journal_entries: (current.journal_entries || []).map((entry) =>
+            entry.id === entryId ? updatedEntry : entry
+          ),
+        }
+      })
+
+      setEditingEntryId(null)
+      showToast("Journal entry updated!")
+    } catch (err) {
+      showToast(err.message)
+    } finally {
+      setSavingEdit(false)
+    }
+  }
+
+  async function handleDeleteEntry(entryId) {
+    try {
+      const response = await fetch(`${API_URL}/journal/${entryId}`, {
+        method: "DELETE",
+      })
+
+      if (!response.ok) {
+        throw new Error("Could not delete journal entry.")
+      }
+
+      const data = await response.json()
+
+      if (data.movie_deleted) {
+        setSavedMovie(null)
+      } else {
+        setSavedMovie((current) => {
+          if (!current) return current
+          return {
+            ...current,
+            journal_entries: (current.journal_entries || []).filter(
+              (entry) => entry.id !== entryId
+            ),
+          }
+        })
+      }
+      showToast("Journal entry deleted.")
+    } catch (err) {
+      showToast(err.message)
+    }
+  }
+
+  if (loading) {
+    return <div className="py-12 text-gray-400">Loading movie details...</div>
   }
 
   if (error || !movie) {
@@ -205,10 +419,14 @@ function MovieDetails() {
 
   const isFavorite = Boolean(savedMovie?.is_favorite)
   const inWatchlist = Boolean(savedMovie?.in_watchlist)
-  const watchCount = savedMovie?.journal_entries?.length || 0
+  const sortedEntries = [...(savedMovie?.journal_entries || [])].sort(
+    (a, b) =>
+      b.watched_date.localeCompare(a.watched_date) || b.id - a.id
+  )
+  const watchCount = sortedEntries.length
 
   return (
-    <div className="max-w-6xl mx-auto">
+    <div className="max-w-6xl mx-auto pb-12">
       {/* Toast Notification */}
       {toastMessage && (
         <div className="fixed bottom-6 right-6 bg-gray-800 border border-gray-700 text-white px-5 py-3.5 rounded-xl shadow-lg z-50">
@@ -389,6 +607,248 @@ function MovieDetails() {
                   </span>
                 ))}
               </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Watch Log & Past Journal Entries Section */}
+      <div className="mt-12 px-4 sm:px-8 grid grid-cols-1 lg:grid-cols-2 gap-8">
+        {/* Left: Log a Watch Form */}
+        <div className="bg-gray-800/60 border border-gray-700/70 rounded-2xl p-6 self-start">
+          <div className="flex items-center gap-2.5 mb-5">
+            <BookOpen size={20} className="text-yellow-400" />
+            <h2 className="text-xl font-bold text-white">
+              {watchCount > 0 ? "Log Another Watch" : "Log This Movie"}
+            </h2>
+          </div>
+
+          <form onSubmit={handleLogWatch} className="space-y-5">
+            {/* Rating out of 10 */}
+            <div>
+              <label className="block text-sm font-medium text-gray-300 mb-2">
+                Your Rating{" "}
+                <span className="text-gray-500 font-normal">(optional)</span>
+              </label>
+              <RatingInput value={rating} onChange={setRating} />
+            </div>
+
+            {/* Date Watched + Rewatch Checkbox */}
+            <div className="flex flex-wrap items-end gap-6">
+              <div>
+                <label
+                  htmlFor="watched-date"
+                  className="block text-sm font-medium text-gray-300 mb-2"
+                >
+                  Date Watched
+                </label>
+                <input
+                  id="watched-date"
+                  type="date"
+                  value={watchedDate}
+                  onChange={(event) => setWatchedDate(event.target.value)}
+                  className="bg-gray-900 border border-gray-700 focus:border-yellow-500 focus:outline-none rounded-xl px-3.5 py-2 text-white text-sm"
+                />
+              </div>
+
+              <label className="flex items-center gap-2.5 py-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={isRewatch}
+                  onChange={(event) => setIsRewatch(event.target.checked)}
+                  className="w-4 h-4 accent-yellow-500 rounded cursor-pointer"
+                />
+                <span className="flex items-center gap-1.5 text-sm text-gray-200">
+                  <RotateCcw size={15} className="text-gray-400" />
+                  This was a rewatch
+                </span>
+              </label>
+            </div>
+
+            {/* Review Textarea */}
+            <div>
+              <label
+                htmlFor="movie-review"
+                className="block text-sm font-medium text-gray-300 mb-2"
+              >
+                Review / Notes{" "}
+                <span className="text-gray-500 font-normal">(optional)</span>
+              </label>
+              <textarea
+                id="movie-review"
+                rows={4}
+                placeholder="What stood out to you? Pacing, cinematography, favorite scenes..."
+                value={review}
+                onChange={(event) => setReview(event.target.value)}
+                className="w-full bg-gray-900 border border-gray-700 focus:border-yellow-500 focus:outline-none rounded-xl p-3.5 text-white placeholder-gray-500 text-sm leading-relaxed"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={submittingEntry || actionLoading}
+              className="w-full bg-yellow-500 hover:bg-yellow-400 disabled:opacity-50 text-gray-950 font-semibold py-3 rounded-xl transition-colors cursor-pointer"
+            >
+              {submittingEntry ? "Saving Entry..." : "Save to Journal"}
+            </button>
+          </form>
+        </div>
+
+        {/* Right: Past Journal Entries for This Movie */}
+        <div>
+          <h2 className="text-xl font-bold text-white mb-5">
+            Your Watch History{" "}
+            <span className="text-gray-400 font-normal text-base">
+              ({watchCount})
+            </span>
+          </h2>
+
+          {sortedEntries.length === 0 ? (
+            <div className="bg-gray-800/40 border border-gray-800 rounded-2xl p-8 text-gray-400 text-sm">
+              You haven&apos;t logged watching{" "}
+              <span className="text-gray-200 font-medium">{movie.title}</span>{" "}
+              yet. Use the form on the left to record your rating and thoughts!
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {sortedEntries.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="bg-gray-800/60 border border-gray-700/70 rounded-2xl p-5"
+                >
+                  {editingEntryId === entry.id ? (
+                    <form
+                      onSubmit={(event) => handleUpdateEntry(event, entry.id)}
+                      className="space-y-4"
+                    >
+                      <div>
+                        <label className="block text-xs font-medium text-gray-400 mb-1.5">
+                          Rating
+                        </label>
+                        <RatingInput
+                          value={editRating}
+                          onChange={setEditRating}
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-end gap-5">
+                        <div>
+                          <label className="block text-xs font-medium text-gray-400 mb-1.5">
+                            Date Watched
+                          </label>
+                          <input
+                            type="date"
+                            value={editWatchedDate}
+                            onChange={(event) =>
+                              setEditWatchedDate(event.target.value)
+                            }
+                            className="bg-gray-900 border border-gray-700 focus:border-yellow-500 focus:outline-none rounded-xl px-3 py-1.5 text-white text-sm"
+                          />
+                        </div>
+
+                        <label className="flex items-center gap-2 py-1.5 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={editIsRewatch}
+                            onChange={(event) =>
+                              setEditIsRewatch(event.target.checked)
+                            }
+                            className="w-4 h-4 accent-yellow-500 rounded cursor-pointer"
+                          />
+                          <span className="text-sm text-gray-200">Rewatch</span>
+                        </label>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-gray-400 mb-1.5">
+                          Review / Notes
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={editReview}
+                          onChange={(event) =>
+                            setEditReview(event.target.value)
+                          }
+                          placeholder="Update your thoughts..."
+                          className="w-full bg-gray-900 border border-gray-700 focus:border-yellow-500 focus:outline-none rounded-xl p-3 text-white placeholder-gray-500 text-sm leading-relaxed"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="submit"
+                          disabled={savingEdit}
+                          className="bg-yellow-500 hover:bg-yellow-400 disabled:opacity-50 text-gray-950 font-semibold text-sm px-4 py-2 rounded-xl transition-colors cursor-pointer"
+                        >
+                          {savingEdit ? "Saving..." : "Save Changes"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={cancelEditingEntry}
+                          className="bg-gray-700 hover:bg-gray-600 text-gray-200 text-sm px-4 py-2 rounded-xl transition-colors cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <>
+                      <div className="flex items-center justify-between gap-3 flex-wrap">
+                        <div className="flex items-center gap-3 flex-wrap">
+                          <span className="flex items-center gap-1.5 text-sm text-gray-300 font-medium">
+                            <Calendar size={15} className="text-gray-400" />
+                            {formatWatchedDate(entry.watched_date)}
+                          </span>
+
+                          {entry.rating !== null &&
+                          entry.rating !== undefined ? (
+                            <span className="flex items-center gap-1 bg-yellow-500/15 border border-yellow-500/30 text-yellow-400 text-xs font-semibold px-2.5 py-1 rounded-lg">
+                              <Star size={12} className="fill-yellow-400" />
+                              {entry.rating} / 10
+                            </span>
+                          ) : (
+                            <span className="text-xs text-gray-500 bg-gray-900/70 px-2.5 py-1 rounded-lg">
+                              Unrated
+                            </span>
+                          )}
+
+                          {entry.is_rewatch && (
+                            <span className="flex items-center gap-1 bg-purple-500/15 border border-purple-500/30 text-purple-300 text-xs font-medium px-2.5 py-1 rounded-lg">
+                              <RotateCcw size={11} />
+                              Rewatch
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => startEditingEntry(entry)}
+                            aria-label="Edit journal entry"
+                            className="text-gray-500 hover:text-yellow-400 p-1.5 rounded-lg hover:bg-gray-900/60 transition-colors cursor-pointer"
+                          >
+                            <Pencil size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteEntry(entry.id)}
+                            aria-label="Delete journal entry"
+                            className="text-gray-500 hover:text-red-400 p-1.5 rounded-lg hover:bg-gray-900/60 transition-colors cursor-pointer"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {entry.review && (
+                        <p className="mt-3.5 text-gray-200 text-sm leading-relaxed whitespace-pre-line">
+                          {entry.review}
+                        </p>
+                      )}
+                    </>
+                  )}
+                </div>
+              ))}
             </div>
           )}
         </div>
