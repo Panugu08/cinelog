@@ -6,6 +6,9 @@ import Journal from "./pages/Journal"
 import TasteProfile from "./pages/TasteProfile"
 import MovieDetails from "./pages/MovieDetails"
 
+// Root application layout:
+// `<BrowserRouter>` watches the browser URL so clicking links swaps page components inside `<main>`
+// instantly (Single-Page Application) while keeping `<Sidebar />` mounted on the left.
 function App() {
   return (
     <BrowserRouter>
@@ -18,6 +21,7 @@ function App() {
             <Route path="/discover" element={<Discover />} />
             <Route path="/journal" element={<Journal />} />
             <Route path="/taste-profile" element={<TasteProfile />} />
+            {/* `:tmdbId` is a dynamic URL parameter read inside MovieDetails via `useParams()` */}
             <Route path="/movie/:tmdbId" element={<MovieDetails />} />
           </Routes>
         </main>

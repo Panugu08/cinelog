@@ -5,8 +5,10 @@ import { API_URL } from "../api"
 import MovieCard from "../components/MovieCard"
 
 function Dashboard() {
+  // Stores all movies currently saved in PostgreSQL (`GET /movies`)
   const [savedMovies, setSavedMovies] = useState([])
 
+  // Fetch saved movies once when Dashboard mounts
   useEffect(() => {
     async function fetchMovies() {
       try {
@@ -25,7 +27,7 @@ function Dashboard() {
 
   return (
     <div>
-      {/* Header */}
+      {/* Header + Shortcut to Discover */}
       <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
         <div>
           <h1 className="text-3xl font-bold">Your Dashboard</h1>
@@ -41,7 +43,7 @@ function Dashboard() {
         </Link>
       </div>
 
-      {/* Statistics (wired to live backend stats on Day 10) */}
+      {/* Summary Statistics (wired to live `GET /stats/dashboard` on Day 10) */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-10">
         <div className="bg-gray-800 p-6 rounded-xl">
           <p className="text-gray-400">Movies Watched</p>
@@ -59,9 +61,9 @@ function Dashboard() {
         </div>
       </div>
 
-      {/* Temporary Saved Movies Shelf (upgraded on Day 10) */}
+      {/* Temporary Saved Movies Shelf (replaced by Favorites & Recently Watched on Day 10) */}
       <div className="mb-12">
-        <h2 className="text-2xl font-bold mb-6">Watchlist</h2>
+        <h2 className="text-2xl font-bold mb-6">Movies from PostgreSQL</h2>
 
         {savedMovies.length === 0 ? (
           <div className="bg-gray-800/60 border border-gray-700/60 rounded-xl p-8 text-gray-400">

@@ -2,8 +2,14 @@ import { Link } from "react-router-dom"
 import { Film, Star, BookmarkCheck, Eye, Heart, Plus, Sparkles } from "lucide-react"
 import { getPosterUrl } from "../api"
 
+/**
+ * Reusable poster card used across Search, Trending, AI Recommendations, and Dashboard.
+ * - `movie`: movie data from either TMDB (`id`, `release_date`) or PostgreSQL (`tmdb_id`, `release_year`)
+ * - `savedMovie`: matching PostgreSQL record (if already saved) to display Favorite/Watched/Watchlist badges
+ * - `onAddToWatchlist`: optional callback; when provided, renders the quick "+ Watchlist" footer button
+ */
 function MovieCard({ movie, savedMovie, onAddToWatchlist }) {
-  // Works with both TMDB objects (movie.id) and PostgreSQL objects (movie.tmdb_id)
+  // Prefer `tmdb_id` first so PostgreSQL objects don't accidentally link using their local DB `id`
   const tmdbId = movie.tmdb_id || movie.id
   const posterUrl = getPosterUrl(movie.poster_path)
   const releaseYear =
@@ -14,14 +20,16 @@ function MovieCard({ movie, savedMovie, onAddToWatchlist }) {
       ? movie.vote_average.toFixed(1)
       : null
 
+  // Derive user status flags from the saved PostgreSQL record (if one exists)
   const isWatched = savedMovie?.journal_entries?.length > 0
   const isFavorite = savedMovie?.is_favorite
   const inWatchlist = savedMovie?.in_watchlist
 
   return (
     <div className="bg-gray-800 border border-gray-700/60 rounded-xl overflow-hidden flex flex-col hover:border-gray-600 transition-colors group">
-      {/* Clickable poster & info -> navigates to /movie/:tmdbId */}
+      {/* Main clickable area -> navigates to `/movie/:tmdbId` */}
       <Link to={`/movie/${tmdbId}`} className="block flex-1">
+        {/* `aspect-[2/3]` locks a standard movie-poster shape even if the image is missing */}
         <div className="relative aspect-[2/3] bg-gray-900 overflow-hidden">
           {posterUrl ? (
             <img
@@ -75,13 +83,14 @@ function MovieCard({ movie, savedMovie, onAddToWatchlist }) {
           )}
         </div>
 
-        {/* Title, Release Year & Optional AI Reason */}
+        {/* Title, Release Year & Optional Gemini AI Recommendation Reason */}
         <div className="p-4">
           <h3 className="font-semibold text-gray-100 group-hover:text-yellow-500 transition-colors line-clamp-1">
             {movie.title}
           </h3>
           <p className="text-gray-400 text-sm mt-1">{releaseYear}</p>
 
+          {/* Present only on movies returned by `GET /recommendations` */}
           {movie.reason && (
             <p className="mt-2.5 text-xs text-gray-300 bg-gray-900/60 border border-gray-700/50 rounded-lg p-2.5 leading-relaxed">
               <Sparkles
@@ -94,7 +103,7 @@ function MovieCard({ movie, savedMovie, onAddToWatchlist }) {
         </div>
       </Link>
 
-      {/* Quick Action Footer (outside <Link> so clicking doesn't trigger navigation) */}
+      {/* Quick Action Footer: kept outside `<Link>` so clicking "+ Watchlist" doesn't navigate away */}
       {onAddToWatchlist && (
         <div className="px-4 pb-4">
           {savedMovie ? (

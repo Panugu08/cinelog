@@ -4,18 +4,22 @@ import { API_URL } from "../api"
 import MovieCard from "../components/MovieCard"
 
 function Discover() {
+  // Controls which browse view is visible when not actively searching ("trending" | "recommendations")
   const [activeTab, setActiveTab] = useState("trending")
 
+  // TMDB Search state
   const [query, setQuery] = useState("")
   const [searchResults, setSearchResults] = useState([])
   const [hasSearched, setHasSearched] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
 
+  // Saved PostgreSQL movies + TMDB Trending state
   const [savedMovies, setSavedMovies] = useState([])
   const [trendingMovies, setTrendingMovies] = useState([])
   const [trendingLoading, setTrendingLoading] = useState(true)
 
+  // Gemini AI Recommendations + 5-movie unlock gate state
   const [recsUnlocked, setRecsUnlocked] = useState(false)
   const [watchedCount, setWatchedCount] = useState(0)
   const [requiredCount, setRequiredCount] = useState(5)
@@ -26,7 +30,8 @@ function Discover() {
 
   const [toastMessage, setToastMessage] = useState("")
 
-  // 1. Fast load: saved PostgreSQL movies + TMDB Trending in parallel
+  // Effect 1 (Fast ~150ms load): fetch saved PostgreSQL movies & TMDB Trending concurrently
+  // via `Promise.all` so the default Trending tab renders right away.
   useEffect(() => {
     async function loadInitialData() {
       try {
@@ -54,7 +59,8 @@ function Discover() {
     loadInitialData()
   }, [])
 
-  // 2. Independent load: check 5-movie threshold & fetch AI recommendations if unlocked
+  // Effect 2 (Independent AI load): runs separately so a slower uncached Gemini call
+  // never blocks Trending This Week or Search from appearing!
   useEffect(() => {
     async function loadRecommendations() {
       try {
@@ -80,6 +86,7 @@ function Discover() {
     loadRecommendations()
   }, [])
 
+  // Forces the backend (`?refresh=true`) to bypass its memory cache and ask Gemini for 8 fresh picks
   async function handleRefreshRecommendations() {
     setRecsLoading(true)
     setRecsError("")
@@ -104,7 +111,8 @@ function Discover() {
     }
   }
 
-  // Instant lookup: tmdb_id -> saved PostgreSQL movie object
+  // Build an O(1) lookup Map (`tmdb_id -> movie`) so every MovieCard can check if it's already saved
+  // without scanning the entire `savedMovies` array on each card render.
   const savedByTmdbId = new Map(
     savedMovies.map((movie) => [movie.tmdb_id, movie])
   )
@@ -146,6 +154,7 @@ function Discover() {
     }
   }
 
+  // Resets search state so the active Trending / Recommended tab reappears underneath
   function clearSearch() {
     setQuery("")
     setSearchResults([])
@@ -153,6 +162,7 @@ function Discover() {
     setError("")
   }
 
+  // Quick-saves a TMDB card directly into PostgreSQL with `in_watchlist: true`
   async function handleAddToWatchlist(movie) {
     try {
       const response = await fetch(`${API_URL}/movies`, {
@@ -181,6 +191,7 @@ function Discover() {
       }
 
       const data = await response.json()
+      // Append the newly created movie to local state so its card badge flips to "Watchlist" immediately
       setSavedMovies((current) => [...current, data.movie])
       showToast(`Added "${movie.title}" to your watchlist!`)
     } catch (err) {
@@ -188,6 +199,7 @@ function Discover() {
     }
   }
 
+  // Percentage width (0–100%) for the 5-movie unlock progress bar
   const progressPercent = Math.min(
     100,
     Math.round((watchedCount / requiredCount) * 100)
@@ -255,7 +267,7 @@ function Discover() {
       {/* Search Loading State */}
       {loading && <p className="text-gray-400">Searching TMDB...</p>}
 
-      {/* Search Results Grid (shown when searching) */}
+      {/* Search Results Grid (replaces browse tabs while a search is active) */}
       {!loading && hasSearched && (
         <div>
           <div className="flex items-center justify-between mb-5">
@@ -293,10 +305,10 @@ function Discover() {
         </div>
       )}
 
-      {/* Toggle Tabs + Active View (when not searching) */}
+      {/* Default Browse Mode: Segmented Tab Toggle + Active View */}
       {!loading && !hasSearched && (
         <div>
-          {/* Toggle Buttons */}
+          {/* Toggle Buttons: Trending This Week vs. Recommended For You */}
           <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
             <div className="inline-flex bg-gray-800 p-1.5 rounded-xl border border-gray-700/70">
               <button
@@ -326,6 +338,7 @@ function Discover() {
               </button>
             </div>
 
+            {/* Only show "Refresh Picks" when on the Recommendations tab and unlocked */}
             {activeTab === "recommendations" &&
               recsUnlocked &&
               (recommendations.length > 0 || recsError) && (
@@ -368,7 +381,7 @@ function Discover() {
             </section>
           )}
 
-          {/* Tab 2: Recommended For You */}
+          {/* Tab 2: Recommended For You (Locked until 5 distinct movies are logged) */}
           {activeTab === "recommendations" && (
             <section>
               {recsLoading ? (

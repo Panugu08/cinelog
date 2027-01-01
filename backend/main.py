@@ -13,8 +13,10 @@ import models
 import schemas
 from database import get_db, engine
 
+# Automatically create the `movies` and `journal_entries` tables in PostgreSQL if they don't exist yet
 models.Base.metadata.create_all(bind=engine)
 
+# Load API keys (TMDB & Gemini) from backend/.env so they are never exposed to the browser
 load_dotenv()
 
 TMDB_ACCESS_TOKEN = os.getenv("TMDB_ACCESS_TOKEN")
@@ -22,13 +24,18 @@ TMDB_ACCESS_TOKEN = os.getenv("TMDB_ACCESS_TOKEN")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
-# Memory cache so Discover loads instantly without re-calling Gemini every click
+# In-memory cache storing a "fingerprint" (signature) of the user's journal + collection.
+# If nothing changed since the last visit to Discover, we return `data` immediately without
+# re-billing or waiting on Gemini!
 _recommendations_cache = {
     "signature": None,
     "data": None,
 }
 
 app = FastAPI(title="CineLog API")
+
+# CORS (Cross-Origin Resource Sharing): browsers block a frontend on port 5173 from calling
+# a backend on port 8000 unless the backend explicitly whitelists that frontend origin here.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173"],
@@ -36,6 +43,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# --- Health & Diagnostic Endpoints ---
 
 @app.get("/")
 def home():
@@ -46,8 +56,10 @@ def home():
 def health_check():
     return {"status": "healthy"}
 
+
 @app.get("/test-tmdb")
 async def test_tmdb():
+    """Quick sanity-check route verifying our TMDB Bearer token works."""
     url = "https://api.themoviedb.org/3/search/movie"
 
     headers = {
@@ -64,8 +76,12 @@ async def test_tmdb():
 
     return response.json()
 
+
+# --- TMDB Proxy Endpoints (Search, Details & Trending) ---
+
 @app.get("/search")
 async def search_movies(query: str):
+    """Proxies a title search to TMDB and trims each result down to the fields our UI needs."""
     if not query.strip():
         raise HTTPException(status_code=400, detail="Search query cannot be empty")
 
@@ -81,6 +97,7 @@ async def search_movies(query: str):
     }
 
     try:
+        # `httpx.AsyncClient` performs non-blocking HTTP requests so FastAPI stays fast
         async with httpx.AsyncClient() as client:
             response = await client.get(url, headers=headers, params=params)
 
@@ -108,13 +125,19 @@ async def search_movies(query: str):
 
     return movies
 
+
 @app.get("/tmdb/movie/{tmdb_id}")
 async def get_tmdb_movie_details(tmdb_id: int, db: Session = Depends(get_db)):
+    """
+    Fetches full details + cast/crew for one movie from TMDB (`append_to_response=credits`),
+    AND checks PostgreSQL to attach `saved_movie` (watchlist/favorite/journal status) in one trip!
+    """
     url = f"https://api.themoviedb.org/3/movie/{tmdb_id}"
     headers = {
         "Authorization": f"Bearer {TMDB_ACCESS_TOKEN}",
         "accept": "application/json",
     }
+    # `append_to_response=credits` bundles cast & director into the same TMDB call (1 request instead of 2)
     params = {"append_to_response": "credits"}
 
     try:
@@ -133,7 +156,7 @@ async def get_tmdb_movie_details(tmdb_id: int, db: Session = Depends(get_db)):
     data = response.json()
     credits = data.get("credits", {})
 
-    # Find the director inside TMDB's crew list
+    # Extract director(s) from TMDB's crew list
     directors = [
         person["name"]
         for person in credits.get("crew", [])
@@ -144,7 +167,7 @@ async def get_tmdb_movie_details(tmdb_id: int, db: Session = Depends(get_db)):
     genres = [g["name"] for g in data.get("genres", [])]
     release_date = data.get("release_date") or ""
 
-    # Check if this movie is already in our PostgreSQL database
+    # Check if this movie is already saved in our local PostgreSQL database
     saved_movie = db.query(models.Movie).filter(
         models.Movie.tmdb_id == tmdb_id
     ).first()
@@ -172,6 +195,7 @@ async def get_tmdb_movie_details(tmdb_id: int, db: Session = Depends(get_db)):
 
 @app.get("/tmdb/trending")
 async def get_trending_movies():
+    """Returns TMDB's top 12 trending movies of the week for the Discover page."""
     url = "https://api.themoviedb.org/3/trending/movie/week"
     headers = {
         "Authorization": f"Bearer {TMDB_ACCESS_TOKEN}",
@@ -202,8 +226,10 @@ async def get_trending_movies():
         for movie in data.get("results", [])[:12]
     ]
 
+
 @app.get("/db-test")
 def db_test(db: Session = Depends(get_db)):
+    """Simple test route checking PostgreSQL connectivity."""
     movie = db.query(models.Movie).first()
 
     if movie is None:
@@ -215,11 +241,13 @@ def db_test(db: Session = Depends(get_db)):
         "release_year": movie.release_year,
         "tmdb_id": movie.tmdb_id
     }
-    
-# --- Movie Endpoints ---
+
+
+# --- Movie CRUD Endpoints (PostgreSQL) ---
 
 @app.post("/movies")
 def create_movie(movie: schemas.MovieCreate, db: Session = Depends(get_db)):
+    """Saves a movie into PostgreSQL (preventing duplicate `tmdb_id` entries)."""
     existing_movie = db.query(models.Movie).filter(
         models.Movie.tmdb_id == movie.tmdb_id
     ).first()
@@ -230,11 +258,12 @@ def create_movie(movie: schemas.MovieCreate, db: Session = Depends(get_db)):
             detail="Movie already exists in your collection"
         )
 
+    # `**movie.model_dump()` unpacks the validated Pydantic fields directly into SQLAlchemy's Movie model
     new_movie = models.Movie(**movie.model_dump())
 
     db.add(new_movie)
     db.commit()
-    db.refresh(new_movie)
+    db.refresh(new_movie)  # Reloads `new_movie` so auto-generated fields like `id` are populated
 
     return {
         "message": "Movie saved successfully!",
@@ -244,11 +273,13 @@ def create_movie(movie: schemas.MovieCreate, db: Session = Depends(get_db)):
 
 @app.get("/movies", response_model=list[schemas.MovieResponse])
 def get_movies(db: Session = Depends(get_db)):
+    """Returns every movie saved in PostgreSQL (along with its nested `journal_entries`)."""
     return db.query(models.Movie).all()
 
 
 @app.get("/movies/{movie_id}", response_model=schemas.MovieResponse)
 def get_movie(movie_id: int, db: Session = Depends(get_db)):
+    """Fetches a single PostgreSQL movie by its internal database `id`."""
     movie = db.query(models.Movie).filter(
         models.Movie.id == movie_id
     ).first()
@@ -264,7 +295,8 @@ def update_movie(
     movie_id: int,
     updates: schemas.MovieUpdate,
     db: Session = Depends(get_db)
-):
+    ):
+    """Partially updates a movie (e.g., toggling `is_favorite` or backfilling missing metadata)."""
     movie = db.query(models.Movie).filter(
         models.Movie.id == movie_id
     ).first()
@@ -272,7 +304,8 @@ def update_movie(
     if movie is None:
         raise HTTPException(status_code=404, detail="Movie not found")
 
-    # exclude_unset=True grabs ONLY the fields you actually sent in the request
+    # `exclude_unset=True` grabs ONLY the fields React actually included in the JSON body,
+    # so omitted fields aren't accidentally overwritten with None!
     update_data = updates.model_dump(exclude_unset=True)
     for field, value in update_data.items():
         setattr(movie, field, value)
@@ -285,6 +318,7 @@ def update_movie(
 
 @app.delete("/movies/{movie_id}")
 def delete_movie(movie_id: int, db: Session = Depends(get_db)):
+    """Deletes a movie (and cascades to delete its journal entries) from PostgreSQL."""
     movie = db.query(models.Movie).filter(
         models.Movie.id == movie_id
     ).first()
@@ -298,7 +332,7 @@ def delete_movie(movie_id: int, db: Session = Depends(get_db)):
     return {"message": "Movie deleted successfully!"}
 
 
-# --- Journal (Diary) Endpoints ---
+# --- Journal (Diary) CRUD Endpoints ---
 
 @app.post("/movies/{movie_id}/journal", response_model=schemas.JournalResponse)
 def create_journal_entry(
@@ -306,6 +340,7 @@ def create_journal_entry(
     entry: schemas.JournalCreate,
     db: Session = Depends(get_db)
 ):
+    """Logs a new viewing (rating, review, date, rewatch flag) for a saved movie."""
     movie = db.query(models.Movie).filter(
         models.Movie.id == movie_id
     ).first()
@@ -321,7 +356,7 @@ def create_journal_entry(
         is_rewatch=entry.is_rewatch,
     )
 
-    # Nice touch: if you log watching a movie, take it off your "to-watch" list!
+    # Smart UX touch: once you watch a movie, automatically take it off your "to-watch" list!
     if movie.in_watchlist:
         movie.in_watchlist = False
 
@@ -334,7 +369,7 @@ def create_journal_entry(
 
 @app.get("/journal", response_model=list[schemas.JournalResponse])
 def get_journal_entries(db: Session = Depends(get_db)):
-    # Newest watched movies appear first!
+    """Returns the user's complete watch diary ordered newest-first."""
     return (
         db.query(models.JournalEntry)
         .order_by(
@@ -351,6 +386,7 @@ def update_journal_entry(
     updates: schemas.JournalUpdate,
     db: Session = Depends(get_db)
 ):
+    """Edits an existing journal entry's rating, review, watched date, or rewatch flag."""
     entry = db.query(models.JournalEntry).filter(
         models.JournalEntry.id == entry_id
     ).first()
@@ -370,6 +406,10 @@ def update_journal_entry(
 
 @app.delete("/journal/{entry_id}")
 def delete_journal_entry(entry_id: int, db: Session = Depends(get_db)):
+    """
+    Deletes a journal entry—and if that was the movie's last watch AND the movie isn't
+    Favorited or Watchlisted, removes the empty Movie row too so no ghost card remains.
+    """
     entry = db.query(models.JournalEntry).filter(
         models.JournalEntry.id == entry_id
     ).first()
@@ -379,9 +419,8 @@ def delete_journal_entry(entry_id: int, db: Session = Depends(get_db)):
 
     movie = entry.movie
     db.delete(entry)
-    db.flush()
+    db.flush()  # Sends the DELETE to PostgreSQL before counting remaining watches
 
-    # If this movie now has 0 watches and isn't Favorited or Watchlisted, remove the empty shell!
     remaining_watches = (
         db.query(models.JournalEntry)
         .filter(models.JournalEntry.movie_id == movie.id)
@@ -407,14 +446,18 @@ async def _lookup_tmdb_pick(
     pick: schemas.GeminiMoviePick,
     excluded_tmdb_ids: set[int],
 ):
-    """Finds the real TMDB movie record for a single Gemini recommendation."""
+    """
+    Verifies a single Gemini movie suggestion against TMDB so we get real poster paths and IDs.
+    Checks ONLY `results[0]` (the top match): if that movie is already in `excluded_tmdb_ids`,
+    we drop it (`return None`) rather than falling back to a lookalike documentary or remake.
+    """
     url = "https://api.themoviedb.org/3/search/movie"
     headers = {
         "Authorization": f"Bearer {TMDB_ACCESS_TOKEN}",
         "accept": "application/json",
     }
 
-    # Try matching title + exact year first; fall back to title-only if release year differs slightly
+    # Try matching title + exact year first; fall back to title-only if Gemini's year was off by 1
     for params in (
         {"query": pick.title, "primary_release_year": pick.release_year},
         {"query": pick.title},
@@ -449,6 +492,10 @@ async def get_recommendations(
     refresh: bool = False,
     db: Session = Depends(get_db),
 ):
+    """
+    Analyzes the user's journal entries + favorites with Gemini AI to suggest 8 new films,
+    then verifies all 8 picks against TMDB concurrently via `asyncio.gather`.
+    """
     if not GEMINI_API_KEY:
         raise HTTPException(
             status_code=500,
@@ -463,7 +510,8 @@ async def get_recommendations(
     all_movies = db.query(models.Movie).all()
     favorite_movies = [m for m in all_movies if m.is_favorite]
 
-    # Require at least 5 DIFFERENT watched movies in the journal before calling Gemini
+    # Gate: require at least 5 DIFFERENT watched movies (using a `set` of `movie_id`s so rewatches
+    # of the same film count once) so Gemini has genuine taste patterns to work with.
     MIN_WATCHED_MOVIES = 5
     watched_movie_count = len({e.movie_id for e in entries})
 
@@ -481,7 +529,7 @@ async def get_recommendations(
             "recommendations": [],
         }
 
-    # Build a fingerprint of the user's current taste so we know if anything changed
+    # Build a tuple "fingerprint" of the user's current taste so we know if anything changed
     signature = (
         tuple(
             (e.id, e.rating, e.review, e.is_rewatch, e.movie.is_favorite)
@@ -490,10 +538,11 @@ async def get_recommendations(
         tuple((m.id, m.tmdb_id, m.is_favorite, m.in_watchlist) for m in all_movies),
     )
 
+    # Return cached recommendations immediately unless the user's log changed or they clicked Refresh
     if not refresh and _recommendations_cache["signature"] == signature:
         return _recommendations_cache["data"]
 
-    # Format the user's journal & movie characteristics for Gemini to analyze
+    # Format every logged watch into rich text context for Gemini
     log_lines = []
     for e in entries:
         m = e.movie
@@ -533,6 +582,7 @@ Recommend 8 distinct, real films tailored to this user's learned preferences."""
             model=GEMINI_MODEL,
             contents=prompt,
             config=types.GenerateContentConfig(
+                # Forces Gemini to output JSON matching `GeminiRecommendationResult`
                 response_mime_type="application/json",
                 response_schema=schemas.GeminiRecommendationResult,
                 temperature=0.7,
@@ -547,7 +597,7 @@ Recommend 8 distinct, real films tailored to this user's learned preferences."""
             detail=f"Gemini recommendation error: {exc}",
         )
 
-    # Verify all 8 picks on TMDB in parallel so we get real posters & tmdb_ids
+    # Look up all 8 suggested titles on TMDB in parallel (`asyncio.gather`) instead of one-by-one
     try:
         async with httpx.AsyncClient() as http_client:
             verified = await asyncio.gather(

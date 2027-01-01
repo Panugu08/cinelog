@@ -6,6 +6,7 @@ import {
   ChartNoAxesCombined,
 } from "lucide-react"
 
+// Central config list for sidebar links so adding/reordering tabs only touches one array
 const navItems = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard },
   { to: "/discover", label: "Discover", icon: Compass },
@@ -22,6 +23,8 @@ function Sidebar() {
 
       <nav className="space-y-3">
         {navItems.map(({ to, label, icon: Icon }) => (
+          // `<NavLink>` automatically passes `{ isActive }` to `className` when the URL matches `to`.
+          // `end={to === "/"}` ensures "/" only highlights on the exact home route, not every route!
           <NavLink
             key={to}
             to={to}

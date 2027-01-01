@@ -20,6 +20,7 @@ import {
 import { API_URL, getPosterUrl, getBackdropUrl } from "../api"
 import RatingInput from "../components/RatingInput"
 
+// Converts total minutes (e.g. 169) into human-friendly "2h 49m"
 function formatRuntime(minutes) {
   if (!minutes || minutes <= 0) return null
   const hours = Math.floor(minutes / 60)
@@ -28,6 +29,7 @@ function formatRuntime(minutes) {
   return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`
 }
 
+// Builds "YYYY-MM-DD" using the user's LOCAL calendar date (avoiding `.toISOString()` UTC date-shift bugs)
 function getLocalToday() {
   const now = new Date()
   const year = now.getFullYear()
@@ -36,6 +38,7 @@ function getLocalToday() {
   return `${year}-${month}-${day}`
 }
 
+// Parses "YYYY-MM-DD" as local midnight `(year, month - 1, day)` so US timezones never shift back 1 day
 function formatWatchedDate(dateString) {
   if (!dateString) return ""
   const [year, month, day] = dateString.split("-").map(Number)
@@ -47,9 +50,11 @@ function formatWatchedDate(dateString) {
 }
 
 function MovieDetails() {
+  // Reads `:tmdbId` out of `/movie/:tmdbId`
   const { tmdbId } = useParams()
   const navigate = useNavigate()
 
+  // `movie` holds live TMDB details; `savedMovie` holds our PostgreSQL record (or null if unsaved)
   const [movie, setMovie] = useState(null)
   const [savedMovie, setSavedMovie] = useState(null)
   const [loadedId, setLoadedId] = useState(null)
@@ -57,14 +62,14 @@ function MovieDetails() {
   const [actionLoading, setActionLoading] = useState(false)
   const [toastMessage, setToastMessage] = useState("")
 
-  // Watch Log Form state
+  // New Watch Log Form state
   const [rating, setRating] = useState("")
   const [watchedDate, setWatchedDate] = useState(getLocalToday)
   const [isRewatch, setIsRewatch] = useState(false)
   const [review, setReview] = useState("")
   const [submittingEntry, setSubmittingEntry] = useState(false)
 
-  // Inline Edit state for existing journal entries
+  // Inline Edit state for updating an existing journal entry in-place
   const [editingEntryId, setEditingEntryId] = useState(null)
   const [editRating, setEditRating] = useState("")
   const [editWatchedDate, setEditWatchedDate] = useState("")
@@ -72,9 +77,11 @@ function MovieDetails() {
   const [editReview, setEditReview] = useState("")
   const [savingEdit, setSavingEdit] = useState(false)
 
+  // Derived loading state: automatically `true` whenever `tmdbId` changes until its fetch finishes
   const loading = loadedId !== tmdbId
 
   useEffect(() => {
+    // `cancelled` guards against race conditions if the user clicks Back/Forward before fetch resolves
     let cancelled = false
 
     async function fetchMovieDetails() {
@@ -116,7 +123,13 @@ function MovieDetails() {
     }, 3000)
   }
 
-  // Creates the movie in PostgreSQL if needed, or updates flags + fills missing metadata
+  /**
+   * Central helper synchronizing this movie with PostgreSQL:
+   * - Branch 1 (`!savedMovie`): Creates the movie via `POST /movies` with full TMDB metadata + flags.
+   * - Branch 2 (`savedMovie` exists):
+   *   - If toggling off the last remaining flag on an unwatched film, deletes the empty row (`DELETE /movies/{id}`).
+   *   - Otherwise updates flags via `PATCH /movies/{id}` AND backfills any missing metadata (genres, director, cast, runtime).
+   */
   async function saveOrUpdateMovie(flagUpdates) {
     setActionLoading(true)
     try {
@@ -149,24 +162,25 @@ function MovieDetails() {
         setSavedMovie(data.movie)
         return data.movie
       } else {
-          const isFlagToggle = Object.keys(flagUpdates).length > 0
-          const nextIsFavorite = flagUpdates.is_favorite ?? savedMovie.is_favorite
-          const nextInWatchlist =
-            flagUpdates.in_watchlist ?? savedMovie.in_watchlist
-          const hasEntries = (savedMovie.journal_entries?.length || 0) > 0
+        const isFlagToggle = Object.keys(flagUpdates).length > 0
+        const nextIsFavorite = flagUpdates.is_favorite ?? savedMovie.is_favorite
+        const nextInWatchlist =
+          flagUpdates.in_watchlist ?? savedMovie.in_watchlist
+        const hasEntries = (savedMovie.journal_entries?.length || 0) > 0
 
-          if (isFlagToggle && !nextIsFavorite && !nextInWatchlist && !hasEntries) {
-            const response = await fetch(`${API_URL}/movies/${savedMovie.id}`, {
-              method: "DELETE",
-            })
-            if (!response.ok) {
-              throw new Error("Could not remove movie.")
-            }
-            setSavedMovie(null)
-            return null
-          }
-
+        // Clean up the database row if the user un-checks all flags and has 0 journal entries
+        if (isFlagToggle && !nextIsFavorite && !nextInWatchlist && !hasEntries) {
           const response = await fetch(`${API_URL}/movies/${savedMovie.id}`, {
+            method: "DELETE",
+          })
+          if (!response.ok) {
+            throw new Error("Could not remove movie.")
+          }
+          setSavedMovie(null)
+          return null
+        }
+
+        const response = await fetch(`${API_URL}/movies/${savedMovie.id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -222,6 +236,7 @@ function MovieDetails() {
     }
   }
 
+  // Submits a new watch/rewatch entry (`POST /movies/{id}/journal`)
   async function handleLogWatch(event) {
     event.preventDefault()
 
@@ -236,7 +251,7 @@ function MovieDetails() {
 
     setSubmittingEntry(true)
     try {
-      // Ensure movie exists in PostgreSQL with full genres/director/cast/runtime
+      // Auto-save the movie first (or hydrate missing metadata if it was quick-added from Discover)
       let dbMovie = savedMovie
       if (
         !dbMovie ||
@@ -266,7 +281,7 @@ function MovieDetails() {
         throw new Error(data.detail || "Could not save journal entry.")
       }
 
-      // Backend automatically removes watched movies from watchlist
+      // Mirror backend behavior locally: remove from Watchlist and prepend the new journal entry
       setSavedMovie((current) => {
         const base = current || dbMovie
         return {
@@ -288,6 +303,7 @@ function MovieDetails() {
     }
   }
 
+  // Populates inline edit inputs with the clicked entry's existing values
   function startEditingEntry(entry) {
     setEditingEntryId(entry.id)
     setEditRating(
@@ -304,6 +320,7 @@ function MovieDetails() {
     setEditingEntryId(null)
   }
 
+  // Saves edits to an existing diary entry (`PUT /journal/{entry_id}`)
   async function handleUpdateEntry(event, entryId) {
     event.preventDefault()
 
@@ -353,6 +370,7 @@ function MovieDetails() {
     }
   }
 
+  // Deletes a diary entry (`DELETE /journal/{entry_id}`) and syncs empty-movie cleanup if needed
   async function handleDeleteEntry(entryId) {
     try {
       const response = await fetch(`${API_URL}/journal/${entryId}`, {
@@ -407,6 +425,7 @@ function MovieDetails() {
     )
   }
 
+  // Format display values and split comma-separated strings into arrays for pill badges
   const posterUrl = getPosterUrl(movie.poster_path)
   const backdropUrl = getBackdropUrl(movie.backdrop_path)
   const runtimeText = formatRuntime(movie.runtime)
@@ -419,6 +438,7 @@ function MovieDetails() {
 
   const isFavorite = Boolean(savedMovie?.is_favorite)
   const inWatchlist = Boolean(savedMovie?.in_watchlist)
+  // Sort watch history newest-first (`watched_date` desc, with `id` desc as tie-breaker)
   const sortedEntries = [...(savedMovie?.journal_entries || [])].sort(
     (a, b) =>
       b.watched_date.localeCompare(a.watched_date) || b.id - a.id
@@ -434,7 +454,7 @@ function MovieDetails() {
         </div>
       )}
 
-      {/* Back Button */}
+      {/* Back Button (`navigate(-1)` returns to whichever page you came from) */}
       <button
         type="button"
         onClick={() => navigate(-1)}
@@ -444,7 +464,7 @@ function MovieDetails() {
         <span>Back</span>
       </button>
 
-      {/* Backdrop Banner */}
+      {/* Widescreen Backdrop Hero Banner with bottom gradient fade */}
       <div className="relative h-56 sm:h-72 md:h-96 rounded-2xl overflow-hidden bg-gray-800 border border-gray-800">
         {backdropUrl ? (
           <img
@@ -458,7 +478,7 @@ function MovieDetails() {
         <div className="absolute inset-0 bg-gradient-to-t from-gray-900 via-gray-900/55 to-transparent" />
       </div>
 
-      {/* Main Details Layout (overlaps bottom of backdrop on desktop) */}
+      {/* Main Details Layout (`-mt-20` overlaps the poster cleanly onto the backdrop banner) */}
       <div className="relative -mt-20 sm:-mt-28 px-4 sm:px-8 flex flex-col md:flex-row gap-8">
         {/* Poster Column */}
         <div className="w-44 sm:w-56 md:w-64 shrink-0">
@@ -612,7 +632,7 @@ function MovieDetails() {
         </div>
       </div>
 
-      {/* Watch Log & Past Journal Entries Section */}
+      {/* Bottom Two-Column Section: Watch Log Form (left) + Past Watch History (right) */}
       <div className="mt-12 px-4 sm:px-8 grid grid-cols-1 lg:grid-cols-2 gap-8">
         {/* Left: Log a Watch Form */}
         <div className="bg-gray-800/60 border border-gray-700/70 rounded-2xl p-6 self-start">
@@ -716,6 +736,7 @@ function MovieDetails() {
                   key={entry.id}
                   className="bg-gray-800/60 border border-gray-700/70 rounded-2xl p-5"
                 >
+                  {/* Switch between Inline Edit Form and Read-Only Card */}
                   {editingEntryId === entry.id ? (
                     <form
                       onSubmit={(event) => handleUpdateEntry(event, entry.id)}

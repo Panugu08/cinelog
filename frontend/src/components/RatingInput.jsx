@@ -1,10 +1,19 @@
 import { useState } from "react"
 import { Star } from "lucide-react"
 
+/**
+ * Controlled 0–10 rating input combining:
+ * 1. Ten interactive hover/click stars for quick whole-number ratings (1–10)
+ * 2. A synced decimal `<input type="number" step="0.1">` for exact scores like 8.5 or 9.9
+ *
+ * `value` is stored as a string (e.g. "9.5" or "") so typing decimals feels natural.
+ */
 function RatingInput({ value, onChange }) {
+  // Tracks which star the mouse is currently hovering over (null when not hovering)
   const [hoveredStar, setHoveredStar] = useState(null)
 
   const numericValue = value === "" || value === null ? null : Number(value)
+  // While hovering, preview the hovered star count; otherwise show the committed rating
   const displayRating = hoveredStar ?? numericValue ?? 0
 
   function handleNumberChange(event) {
@@ -14,6 +23,7 @@ function RatingInput({ value, onChange }) {
       return
     }
 
+    // Only accept valid numbers between 0 and 10
     const parsed = Number(raw)
     if (!Number.isNaN(parsed) && parsed >= 0 && parsed <= 10) {
       onChange(raw)
@@ -69,6 +79,7 @@ function RatingInput({ value, onChange }) {
           <span className="text-gray-400 text-sm">/ 10</span>
         </div>
 
+        {/* Optional reset button so a watch can be logged unrated */}
         {value !== "" && value !== null && (
           <button
             type="button"
