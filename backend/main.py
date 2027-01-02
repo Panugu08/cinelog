@@ -629,3 +629,41 @@ Recommend 8 distinct, real films tailored to this user's learned preferences."""
     _recommendations_cache["data"] = result
 
     return result
+
+@app.get("/stats/dashboard", response_model = schemas.DashboardStatsResponse)
+def get_dashboard_stats(db: Session = Depends(get_db)):
+    # 1. Fetch all journal entries newest-first (watched_date DESC, then id DESC as tiebreaker)
+    entries = (
+        db.query(models.JournalEntry)
+        .order_by(models.JournalEntry.watched_date.desc(), models.JournalEntry.id.desc()).all()
+    )
+    
+    # 2. Fetch all saved movies (newest-saved first: id DESC)
+    all_movies = db.query(models.Movie).order_by(models.Movie.id.desc()).all()
+    
+    # 3. Count distinct watched movies using a Python set of movie_ids
+    total_watched = len({ entry.movie_id for entry in entries })
+    
+    # 4. Calculate average rating across rated entries (safe when list is empty!)
+    rated_scores = [entry.rating for entry in entries if entry.rating is not None]
+    if (len(rated_scores) > 0):
+        average_rating = round(sum(rated_scores)/len(rated_scores), 1) 
+    else:
+        average_rating = None
+        
+     # 5. Filter favorite_movies and watchlist_movies from all_movies
+    favorite_movies = [m for m in all_movies if m.is_favorite]
+    watchlist_movies = [m for m in all_movies if m.in_watchlist]
+    
+    # 6. Slice the 5 most recent watches from `entries`
+    recent_entries = entries[:5]
+    
+    return {
+    "total_watched": total_watched,
+    "average_rating": average_rating,
+    "watchlist_count": len(watchlist_movies),
+    "favorite_movies": favorite_movies,
+    "watchlist_movies": watchlist_movies,
+    "recent_entries": recent_entries,
+    }
+

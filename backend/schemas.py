@@ -134,3 +134,11 @@ class GeminiRecommendationResult(BaseModel):
     picks: list[GeminiMoviePick] = Field(
         description="List of 8 recommended movies the user has not watched yet"
     )
+
+class DashboardStatsResponse(BaseModel):
+    total_watched: int
+    average_rating: float | None = None    # None when 0 rated entries exist
+    watchlist_count: int
+    favorite_movies: list[MovieResponse] = []
+    watchlist_movies: list[MovieResponse] = []
+    recent_entries: list[JournalResponse] = []
